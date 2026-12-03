@@ -149,6 +149,7 @@ module.exports = class MyDevice extends Homey.Device {
         { temperature: system.hotWaterTemperatureDesired },
       );
       await this.setCapabilityValue('current_flow_temperature', system.flowTemperature);
+      await this.updateCircuits(system.circuits);
       await this.setAvailable();
     } catch (error) {
       if (error instanceof ReauthenticationRequiredError) {
@@ -158,6 +159,97 @@ module.exports = class MyDevice extends Homey.Device {
       this.logger.error('Error updating capabilities', { error: error.message || error });
       await this.setAvailable();
     }
+  }
+
+  /**
+   * Flow temperature and flow setpoint per heating circuit.
+   *
+   * The first circuit (lowest index) keeps the base capabilities (current_flow_temperature,
+   * flow_temperature_setpoint) so existing insights and device tags are preserved. Additional
+   * circuits use sub-capabilities, e.g. current_flow_temperature.circuit2. Capabilities are
+   * only added once the system reports a value, so single-circuit installs only gain the setpoint.
+   */
+  async updateCircuits(circuits) {
+    if (!circuits || circuits.length === 0) {
+      return;
+    }
+
+    const isMultiCircuit = circuits.length > 1;
+    const reportedCapabilities = new Set();
+
+    for (const [position, circuit] of circuits.entries()) {
+      const number = circuit.index + 1;
+      const suffix = position === 0 ? '' : `.circuit${number}`;
+      const label = isMultiCircuit ? ` circuit ${number}` : '';
+      const flowTemperatureId = `current_flow_temperature${suffix}`;
+      const flowSetpointId = `flow_temperature_setpoint${suffix}`;
+      reportedCapabilities.add(flowTemperatureId);
+      reportedCapabilities.add(flowSetpointId);
+
+      try {
+        // The base flow temperature value is set by updateSystem(), only its title is managed here.
+        await this.setCircuitCapability(
+          flowTemperatureId,
+          position === 0 ? undefined : circuit.flowTemperature,
+          { en: `Current flow temperature${label}`, nl: `Huidige aanvoertemperatuur${label}` },
+        );
+        await this.setCircuitCapability(
+          flowSetpointId,
+          circuit.flowSetpoint,
+          { en: `Flow temperature setpoint${label}`, nl: `Gewenste aanvoertemperatuur${label}` },
+        );
+      } catch (error) {
+        this.logger.error('Error updating circuit capabilities', { circuit: circuit.index, error: error.message || error });
+      }
+    }
+
+    // A circuit that is no longer reported must not keep showing a frozen value.
+    for (const capabilityId of this.getCircuitCapabilities()) {
+      if (!reportedCapabilities.has(capabilityId)) {
+        await this.setCapabilityValue(capabilityId, null)
+          .catch((error) => this.logger.error('Error clearing circuit capability', { capabilityId, error: error.message || error }));
+      }
+    }
+  }
+
+  /**
+   * Adds the capability if needed, applies its title once per device instance (titles are
+   * lost when setCapabilities() re-adds a capability) and sets its value.
+   * A null value never adds a capability; an undefined value only updates the title.
+   */
+  async setCircuitCapability(capabilityId, value, title) {
+    const hasCapability = this.hasCapability(capabilityId);
+    if (!hasCapability && (value === null || value === undefined)) {
+      return;
+    }
+    if (!hasCapability) {
+      this.logger.info('Adding circuit capability', { capabilityId });
+      await this.addCapability(capabilityId);
+    }
+
+    this.titledCapabilities = this.titledCapabilities || new Set();
+    if (!this.titledCapabilities.has(capabilityId)) {
+      await this.setCapabilityOptions(capabilityId, { title });
+      this.titledCapabilities.add(capabilityId);
+    }
+
+    if (value !== undefined) {
+      await this.setCapabilityValue(capabilityId, value);
+    }
+  }
+
+  /**
+   * Dynamically added circuit capabilities, in display order: setpoint of the first circuit,
+   * then flow temperature and setpoint of each additional circuit.
+   */
+  getCircuitCapabilities() {
+    const circuitNumber = (id) => Number(id.split('.circuit')[1] || 0);
+    const kindOrder = (id) => (id.startsWith('current_flow_temperature') ? 0 : 1);
+    return this.getCapabilities()
+      .filter((id) => id === 'flow_temperature_setpoint'
+        || id.startsWith('flow_temperature_setpoint.circuit')
+        || id.startsWith('current_flow_temperature.circuit'))
+      .sort((a, b) => circuitNumber(a) - circuitNumber(b) || kindOrder(a) - kindOrder(b));
   }
 
   /**
@@ -177,6 +269,13 @@ module.exports = class MyDevice extends Homey.Device {
   }
 
   async setCapabilities() {
+    // Circuit capabilities are added dynamically; re-add them after the base capabilities so
+    // they stay next to current_flow_temperature instead of moving to the top after a restart.
+    const circuitCapabilities = this.getCircuitCapabilities();
+    for (const capabilityId of circuitCapabilities) {
+      await this.removeCapability(capabilityId);
+    }
+
     await this.removeCapability('status');
     await this.removeCapability('water_pressure');
     await this.removeCapability('measure_power');
@@ -197,6 +296,10 @@ module.exports = class MyDevice extends Homey.Device {
     await this.addCapability('current_hot_water_temperature');
     await this.addCapability('desired_hot_water_temperature');
     await this.addCapability('current_flow_temperature');
+
+    for (const capabilityId of circuitCapabilities) {
+      await this.addCapability(capabilityId);
+    }
   }
 
 };
