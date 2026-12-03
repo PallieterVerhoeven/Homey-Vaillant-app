@@ -1,0 +1,12 @@
+{
+  "type": "string",
+  "title": {
+    "en": "Circuit state",
+    "nl": "Circuitstatus"
+  },
+  "icon": "/assets/valve_position.svg",
+  "uiComponent": "sensor",
+  "insights": false,
+  "getable": true,
+  "setable": false
+}

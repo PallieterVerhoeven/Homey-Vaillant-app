@@ -162,12 +162,13 @@ module.exports = class MyDevice extends Homey.Device {
   }
 
   /**
-   * Flow temperature and flow setpoint per heating circuit.
+   * Flow temperature, flow setpoint and state per heating circuit.
    *
    * The first circuit (lowest index) keeps the base capabilities (current_flow_temperature,
-   * flow_temperature_setpoint) so existing insights and device tags are preserved. Additional
-   * circuits use sub-capabilities, e.g. current_flow_temperature.circuit2. Capabilities are
-   * only added once the system reports a value, so single-circuit installs only gain the setpoint.
+   * flow_temperature_setpoint, circuit_state) so existing insights and device tags are preserved.
+   * Additional circuits use sub-capabilities, e.g. current_flow_temperature.circuit2. Capabilities
+   * are only added once the system reports a value, so single-circuit installs only gain the
+   * setpoint and state.
    */
   async updateCircuits(circuits) {
     if (!circuits || circuits.length === 0) {
@@ -183,8 +184,10 @@ module.exports = class MyDevice extends Homey.Device {
       const label = isMultiCircuit ? ` circuit ${number}` : '';
       const flowTemperatureId = `current_flow_temperature${suffix}`;
       const flowSetpointId = `flow_temperature_setpoint${suffix}`;
+      const stateId = `circuit_state${suffix}`;
       reportedCapabilities.add(flowTemperatureId);
       reportedCapabilities.add(flowSetpointId);
+      reportedCapabilities.add(stateId);
 
       try {
         // The base flow temperature value is set by updateSystem(), only its title is managed here.
@@ -197,6 +200,11 @@ module.exports = class MyDevice extends Homey.Device {
           flowSetpointId,
           circuit.flowSetpoint,
           { en: `Flow temperature setpoint${label}`, nl: `Gewenste aanvoertemperatuur${label}` },
+        );
+        await this.setCircuitCapability(
+          stateId,
+          this.formatCircuitState(circuit.state),
+          { en: `Circuit state${label}`, nl: `Circuitstatus${label}` },
         );
       } catch (error) {
         this.logger.error('Error updating circuit capabilities', { circuit: circuit.index, error: error.message || error });
@@ -225,6 +233,7 @@ module.exports = class MyDevice extends Homey.Device {
     if (!hasCapability) {
       this.logger.info('Adding circuit capability', { capabilityId });
       await this.addCapability(capabilityId);
+      await this.moveCircuitCapabilitiesAfter(capabilityId);
     }
 
     this.titledCapabilities = this.titledCapabilities || new Set();
@@ -239,16 +248,45 @@ module.exports = class MyDevice extends Homey.Device {
   }
 
   /**
-   * Dynamically added circuit capabilities, in display order: setpoint of the first circuit,
-   * then flow temperature and setpoint of each additional circuit.
+   * addCapability() appends at the end; re-add the circuit capabilities that should come after
+   * the new one so each circuit stays grouped. Their values and titles are set again later in the
+   * same updateCircuits() pass, since they belong to the same or a later circuit.
+   */
+  async moveCircuitCapabilitiesAfter(capabilityId) {
+    const ordered = this.getCircuitCapabilities();
+    const following = ordered.slice(ordered.indexOf(capabilityId) + 1);
+    for (const id of following) {
+      await this.removeCapability(id);
+      this.titledCapabilities?.delete(id);
+    }
+    for (const id of following) {
+      await this.addCapability(id);
+    }
+  }
+
+  /**
+   * HEATING / COOLING / STANDBY -> Heating / Cooling / Standby. Unknown values are shown as-is.
+   */
+  formatCircuitState(state) {
+    if (!state) {
+      return null;
+    }
+    const lower = String(state).toLowerCase().replace(/_/g, ' ');
+    return lower.charAt(0).toUpperCase() + lower.slice(1);
+  }
+
+  /**
+   * Dynamically added circuit capabilities, in display order: setpoint and state of the first
+   * circuit, then flow temperature, setpoint and state of each additional circuit.
    */
   getCircuitCapabilities() {
+    const kinds = ['current_flow_temperature', 'flow_temperature_setpoint', 'circuit_state'];
     const circuitNumber = (id) => Number(id.split('.circuit')[1] || 0);
-    const kindOrder = (id) => (id.startsWith('current_flow_temperature') ? 0 : 1);
+    const kindOrder = (id) => kinds.indexOf(id.split('.')[0]);
     return this.getCapabilities()
       .filter((id) => id === 'flow_temperature_setpoint'
-        || id.startsWith('flow_temperature_setpoint.circuit')
-        || id.startsWith('current_flow_temperature.circuit'))
+        || id === 'circuit_state'
+        || kinds.some((kind) => id.startsWith(`${kind}.circuit`)))
       .sort((a, b) => circuitNumber(a) - circuitNumber(b) || kindOrder(a) - kindOrder(b));
   }
 

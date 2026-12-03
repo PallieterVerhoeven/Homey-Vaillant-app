@@ -590,6 +590,18 @@
       "max": 50,
       "step": 0.1
     },
+    "circuit_state": {
+      "type": "string",
+      "title": {
+        "en": "Circuit state",
+        "nl": "Circuitstatus"
+      },
+      "icon": "/assets/valve_position.svg",
+      "uiComponent": "sensor",
+      "insights": false,
+      "getable": true,
+      "setable": false
+    },
     "cooling_mode": {
       "type": "enum",
       "title": {
